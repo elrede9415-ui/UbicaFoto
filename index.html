@@ -707,7 +707,7 @@
         <input id="fileInput" type="file" multiple />
         <div>
           <div class="drop-icon">📷</div>
-          <div class="drop-title">Seleccionar archivos de fotografía</div>
+          <div class="drop-title">Seleccionar fotos o ZIP</div>
         </div>
       </label>
 
@@ -780,7 +780,7 @@
       <div id="photoList" class="photo-list"></div>
     </section>
 
-    <footer>UbicaFoto · Versión 1.9</footer>
+    <footer>UbicaFoto · Versión 1.10</footer>
   </main>
 
   <div id="helpModal" class="help-modal" hidden role="dialog" aria-modal="true" aria-labelledby="helpTitle">
@@ -857,7 +857,7 @@
         setup: {
           title: "Preparar el trabajo",
           html: `
-            <p>Escribe el nombre del inmueble o levantamiento y selecciona los archivos originales desde <b>DCIM/Camera</b>. Las imágenes reenviadas por WhatsApp pueden perder el GPS.</p>
+            <p>Escribe el nombre del inmueble o levantamiento y selecciona los archivos originales desde <b>DCIM/Camera</b>. Las imágenes reenviadas por WhatsApp pueden perder el GPS. Si tu galería muestra ubicación pero aquí no aparece, abre Mis archivos, selecciona las fotos originales, usa Comprimir (ZIP) y selecciona ese ZIP aquí. El navegador puede ocultar el GPS al seleccionar una foto directamente.</p>
             <p>Las fotos se procesan únicamente en este dispositivo. <b>Nuevo trabajo</b> borra la lista actual, y la app rechaza coordenadas vacías 0,0.</p>`
         },
         kmz: {
@@ -1316,13 +1316,13 @@
                   } else if (type === 5) {
                     const numerator = getU32(position);
                     const denominator = getU32(position + 4);
-                    item = denominator ? numerator / denominator : 0;
+                    item = denominator ? numerator / denominator : NaN;
                   } else if (type === 9) {
                     item = getI32(position);
                   } else if (type === 10) {
                     const numerator = getI32(position);
                     const denominator = getI32(position + 4);
-                    item = denominator ? numerator / denominator : 0;
+                    item = denominator ? numerator / denominator : NaN;
                   }
 
                   values.push(item);
@@ -1417,45 +1417,43 @@
 
         // Método principal: lector propio para JPEG de cámara.
         const direct = parseJpegExif(arrayBuffer);
-        if (Number.isFinite(direct.latitude) && Number.isFinite(direct.longitude)) {
+        if (isUsableGpsPair(direct.latitude, direct.longitude)) {
           return direct;
         }
 
-        // Método de respaldo: librería completa, útil para HEIC y variantes EXIF.
-        if (window.exifr && typeof window.exifr.parse === "function") {
+        // El segundo lector recibe exactamente los mismos bytes del archivo.
+        let fallbackDate = direct.date;
+        let zero = isZeroGpsPlaceholder(direct.latitude, direct.longitude);
+        if (window.exifr) {
           try {
-            const metadata = await window.exifr.parse(file, true);
-            const latitude = Number(metadata?.latitude);
-            const longitude = Number(metadata?.longitude);
-            const date =
-              metadata?.DateTimeOriginal ||
-              metadata?.CreateDate ||
-              metadata?.ModifyDate ||
-              direct.date ||
-              null;
-
-            if (
-              Number.isFinite(latitude) &&
-              Number.isFinite(longitude) &&
-              latitude >= -90 && latitude <= 90 &&
-              longitude >= -180 && longitude <= 180
-            ) {
-              return {
-                latitude,
-                longitude,
-                date: parseExifDate(date),
-                source: "EXIF (respaldo)",
-                diagnostic: "GPS leído con el método de respaldo."
-              };
+            const gps = await window.exifr.gps(arrayBuffer);
+            if (isUsableGpsPair(gps?.latitude, gps?.longitude)) {
+              let date = direct.date;
+              try {
+                const tags = await window.exifr.parse(arrayBuffer, ["DateTimeOriginal", "CreateDate"]);
+                date = tags?.DateTimeOriginal || tags?.CreateDate || date;
+              } catch (_) {}
+              return { latitude: gps.latitude, longitude: gps.longitude, date: parseExifDate(date), source: "EXIF (respaldo)" };
             }
-          } catch (error) {
-            console.warn("Método EXIF de respaldo:", error);
-          }
+            zero ||= isZeroGpsPlaceholder(gps?.latitude, gps?.longitude);
+          } catch (error) { console.warn("Lector GPS de respaldo:", error); }
+          try {
+            const tags = await window.exifr.parse(arrayBuffer, true);
+            fallbackDate = tags?.DateTimeOriginal || tags?.CreateDate || tags?.ModifyDate || fallbackDate;
+            if (isUsableGpsPair(tags?.latitude, tags?.longitude)) {
+              return { latitude: tags.latitude, longitude: tags.longitude, date: parseExifDate(fallbackDate), source: "EXIF (completo)" };
+            }
+            zero ||= isZeroGpsPlaceholder(tags?.latitude, tags?.longitude);
+          } catch (error) { console.warn("Lector EXIF completo:", error); }
         }
-
-        // Último intento: algunas aplicaciones guardan GPS dentro de XMP.
         const xmp = parseXmpFallback(arrayBuffer);
-        if (xmp) return xmp;
+        if (xmp && isUsableGpsPair(xmp.latitude, xmp.longitude)) return xmp;
+        zero ||= isZeroGpsPlaceholder(xmp?.latitude, xmp?.longitude);
+        direct.date = parseExifDate(fallbackDate);
+        if (zero) {
+          direct.latitude = 0; direct.longitude = 0;
+          direct.diagnostic = "Coordenadas 0,0: GPS vacío u ocultado por el sistema.";
+        }
 
         return direct;
       }
@@ -1470,13 +1468,13 @@
           error = err instanceof Error ? err.message : "No fue posible leer los metadatos.";
         }
 
-        const latitude = Number(metadata?.latitude);
-        const longitude = Number(metadata?.longitude);
+        const latitude = metadata?.latitude;
+        const longitude = metadata?.longitude;
         const zeroGpsPlaceholder = isZeroGpsPlaceholder(latitude, longitude);
         const hasGps = isUsableGpsPair(latitude, longitude);
         const diagnostic = zeroGpsPlaceholder
-          ? "El archivo contiene coordenadas GPS vacías (0,0). Se trató como una fotografía sin ubicación."
-          : (metadata?.diagnostic || error || "No se encontraron metadatos de ubicación.");
+          ? "GPS vacío (0,0). Si la galería sí muestra ubicación, intenta cargar las fotos originales dentro de un ZIP."
+          : ((error || metadata?.diagnostic || "No se encontraron metadatos de ubicación.") + (!hasGps ? " Si la galería sí muestra ubicación, prueba con un ZIP de los archivos originales." : ""));
 
         return {
           id: uniqueId(),
@@ -1498,8 +1496,10 @@
       }
 
       async function processFiles(fileList) {
-        const files = Array.from(fileList || []).filter(file => /\.(jpe?g|heic|heif|png|webp|tif|tiff)$/i.test(file.name));
-        if (!files.length || state.processing) return;
+        const imagePattern = /\.(jpe?g|heic|heif|png|webp|tif|tiff)$/i;
+        const selected = Array.from(fileList || []).filter(file => imagePattern.test(file.name) || /\.zip$/i.test(file.name));
+        if (!selected.length || state.processing) return;
+        const files = [];
 
         state.processing = true;
         clearError();
@@ -1507,6 +1507,24 @@
         toggleControls();
 
         try {
+          const zipWarnings = [];
+          for (const file of selected) {
+            if (!/\.zip$/i.test(file.name)) { files.push(file); continue; }
+            try {
+              if (!window.JSZip) throw new Error("El lector ZIP no está disponible.");
+              setProgress(0, 1, file.name);
+              const archive = await JSZip.loadAsync(await file.arrayBuffer());
+              const entries = Object.values(archive.files).filter(entry => !entry.dir && !entry.name.startsWith("__MACOSX/") && imagePattern.test(entry.name));
+              if (!entries.length) { zipWarnings.push(`${file.name}: no contiene fotografías compatibles.`); continue; }
+              for (const entry of entries) {
+                const name = entry.name.split("/").pop();
+                const ext = name.split(".").pop().toLowerCase();
+                const mime = ({jpg:"image/jpeg",jpeg:"image/jpeg",heic:"image/heic",heif:"image/heif",png:"image/png",webp:"image/webp",tif:"image/tiff",tiff:"image/tiff"})[ext];
+                files.push(new File([await entry.async("uint8array")], name, {type:mime, lastModified: entry.date?.getTime() || Date.now()}));
+              }
+            } catch (error) { zipWarnings.push(`${file.name}: no se pudo abrir el ZIP.`); console.warn(error); }
+          }
+          if (zipWarnings.length) showError(zipWarnings.join(" "));
           for (let index = 0; index < files.length; index++) {
             setProgress(index, files.length, files[index].name);
             const record = await readPhoto(files[index]);

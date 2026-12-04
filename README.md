@@ -67,3 +67,9 @@ La lectura de fotografías y la creación de archivos se realizan en el disposit
 - Botón pequeño para buscar y cargar la versión más reciente de UbicaFoto.
 - Las instrucciones de cada área están ocultas en botones de ayuda con signo de interrogación.
 - Se mantiene la advertencia antes de actualizar cuando hay fotografías cargadas.
+
+
+## Novedades v1.10
+- Lectura GPS reforzada, sin convertir datos ausentes en cero; mantiene el rechazo de 0,0.
+- Permite seleccionar fotos originales o archivos ZIP que las contienen, si Android oculta la ubicación al seleccionar fotos.
+- Los datos se procesan localmente.
